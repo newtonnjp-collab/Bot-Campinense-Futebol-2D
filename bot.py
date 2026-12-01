@@ -1,6 +1,4 @@
 
-from builtins import len
-import math
 import re
 import socket
 import sys
@@ -19,46 +17,7 @@ ANGULO_CHUTE = 30
 
 FATOR_ANTECIPACAO = 0.30
 
-TIME = sys.argv[1] if len(sys.argv) > 1 else "Campinense"
-
-# ==========================================================
-# COMUNICACAO COM O SERVIDOR
-# ==========================================================
-
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
-servidor = ("localhost", 6000)
-
-
-def enviar(comando, endereco=None):
-    destino = endereco if endereco is not None else servidor
-    sock.sendto((comando + "\0").encode(), destino)
-
-
-# Inicializa o jogador
-enviar(f"(init {TIME} (version 19))")
-
-resposta, servidor = sock.recvfrom(8192)
-
-resposta = resposta.decode(errors="ignore")
-
-if len(resposta) < 7:
-    raise RuntimeError("Resposta de inicializacao invalida.")
-
-lado = resposta[6]
-
-gol_alvo = "g r" if lado == "l" else "g l"
-
-RE_GOL = re.compile(
-    r"\(\(" + re.escape(gol_alvo) +
-    r"\)\s*([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)"
-)
-
-enviar("(move -10 0)")
-
-# ==========================================================
-# LEITURA DA BOLA
-# ==========================================================
+SERVIDOR_PADRAO = ("localhost", 6000)
 
 NUMERO = r"([-+]?\d+(?:\.\d+)?)"
 
@@ -70,11 +29,44 @@ PADRAO_BOLA = re.compile(
 )
 
 
+# ==========================================================
+# CONFIGURACAO DO GOL
+# ==========================================================
+
+def criar_padrao_gol(lado):
+
+    gol_alvo = "g r" if lado == "l" else "g l"
+
+    return re.compile(
+        r"\(\(" + re.escape(gol_alvo) +
+        r"\)\s*([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)"
+    )
+
+
+# ==========================================================
+# COMUNICACAO COM O SERVIDOR
+# ==========================================================
+
+def enviar(comando, sock=None, servidor=None):
+
+    if sock is None:
+        raise RuntimeError("Socket nao inicializado.")
+
+    destino = servidor if servidor is not None else SERVIDOR_PADRAO
+
+    sock.sendto((comando + "\0").encode(), destino)
+
+
+# ==========================================================
+# FUNCOES AUXILIARES
+# ==========================================================
+
 def limitar(valor, minimo, maximo):
     return max(minimo, min(valor, maximo))
 
 
 def normalizar_angulo(angulo):
+
     while angulo > 180:
         angulo -= 360
 
@@ -83,6 +75,10 @@ def normalizar_angulo(angulo):
 
     return angulo
 
+
+# ==========================================================
+# LEITURA DA BOLA
+# ==========================================================
 
 def ler_bola(msg):
 
@@ -116,9 +112,9 @@ def ler_bola(msg):
 # LEITURA DO GOL ADVERSARIO
 # ==========================================================
 
-def ler_gol(msg):
+def ler_gol(msg, padrao_gol):
 
-    resultado = RE_GOL.search(msg)
+    resultado = padrao_gol.search(msg)
 
     if not resultado:
         return None
@@ -134,7 +130,8 @@ def ler_gol(msg):
 # ==========================================================
 
 def procurar_bola():
-    enviar("(turn 40)")
+
+    return "(turn 40)"
 
 
 # ==========================================================
@@ -159,8 +156,7 @@ def perseguir_bola(bola):
     # Alinha o jogador com a bola
     if abs(direcao_prevista) > ANGULO_ALINHAMENTO:
 
-        enviar(f"(turn {direcao_prevista:.2f})")
-        return
+        return f"(turn {direcao_prevista:.2f})"
 
     # Ajusta a potencia conforme a distancia
     if distancia > DISTANCIA_APROXIMACAO:
@@ -172,7 +168,7 @@ def perseguir_bola(bola):
     else:
         potencia = 65
 
-    enviar(f"(dash {potencia})")
+    return f"(dash {potencia})"
 
 
 # ==========================================================
@@ -193,8 +189,7 @@ def chutar_bola(bola, gol):
     # Primeiro alinha o jogador com a bola
     if abs(direcao_bola) > ANGULO_CHUTE:
 
-        enviar(f"(turn {direcao_bola:.2f})")
-        return
+        return f"(turn {direcao_bola:.2f})"
 
     # Ajusta a potencia conforme a distancia do gol
     if gol and gol["distancia"] > 20:
@@ -208,7 +203,7 @@ def chutar_bola(bola, gol):
 
     potencia = limitar(potencia, 50, POTENCIA_CHUTE)
 
-    enviar(f"(kick {potencia} {mira:.2f})")
+    return f"(kick {potencia} {mira:.2f})"
 
 
 # ==========================================================
@@ -218,86 +213,138 @@ def chutar_bola(bola, gol):
 def atacar(bola, gol):
 
     if bola["distancia"] <= DISTANCIA_CHUTE:
-        chutar_bola(bola, gol)
+        return chutar_bola(bola, gol)
 
-    else:
-        perseguir_bola(bola)
+    return perseguir_bola(bola)
 
 
 # ==========================================================
 # TOMADA DE DECISAO
 # ==========================================================
 
-def tomar_decisao(msg, bola):
+def tomar_decisao(msg, bola, padrao_gol):
 
-    gol = ler_gol(msg)
+    gol = ler_gol(msg, padrao_gol)
 
-    atacar(bola, gol)
+    return atacar(bola, gol)
+
+
+# ==========================================================
+# INICIALIZACAO DO JOGADOR
+# ==========================================================
+
+def inicializar_jogador(sock, time):
+
+    servidor = SERVIDOR_PADRAO
+
+    enviar(
+        f"(init {time} (version 19))",
+        sock,
+        servidor
+    )
+
+    resposta, servidor = sock.recvfrom(8192)
+
+    resposta = resposta.decode(errors="ignore")
+
+    if len(resposta) < 7:
+        raise RuntimeError("Resposta de inicializacao invalida.")
+
+    lado = resposta[6]
+
+    padrao_gol = criar_padrao_gol(lado)
+
+    enviar("(move -10 0)", sock, servidor)
+
+    return servidor, padrao_gol
 
 
 # ==========================================================
 # LOOP PRINCIPAL
 # ==========================================================
 
-print("========================================")
-print(" CAMPINENSE - INTELIGENCIA MELHORADA")
-print("========================================")
+def executar_bot(time="Campinense"):
 
-sock.settimeout(2.0)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
-try:
+    print("========================================")
+    print(" CAMPINENSE - INTELIGENCIA MELHORADA")
+    print("========================================")
 
-    while True:
+    try:
 
-        try:
+        servidor, padrao_gol = inicializar_jogador(sock, time)
 
-            dados, endereco = sock.recvfrom(8192)
+        sock.settimeout(2.0)
 
-            msg = dados.decode(
-                errors="ignore"
-            ).replace("\0", "")
+        while True:
 
-            # Evento de gol
-            if msg.startswith("(hear") and "goal_" in msg:
+            try:
 
-                print("GOOOL!", msg)
+                dados, endereco = sock.recvfrom(8192)
 
-                enviar("(move -10 0)")
+                msg = dados.decode(
+                    errors="ignore"
+                ).replace("\0", "")
 
+                # Evento de gol
+                if msg.startswith("(hear") and "goal_" in msg:
+
+                    print("GOOOL!", msg)
+
+                    enviar("(move -10 0)", sock, servidor)
+
+                    continue
+
+                # Processa somente mensagens visuais
+                if not msg.startswith("(see"):
+                    continue
+
+                bola = ler_bola(msg)
+
+                # Se nao encontrar a bola, procura novamente
+                if bola is None:
+
+                    enviar(procurar_bola(), sock, servidor)
+
+                    continue
+
+                # Decide o movimento
+                comando = tomar_decisao(
+                    msg,
+                    bola,
+                    padrao_gol
+                )
+
+                enviar(comando, sock, servidor)
+
+            except socket.timeout:
                 continue
 
-            # Processa somente mensagens visuais
-            if not msg.startswith("(see"):
+            except KeyboardInterrupt:
+                print("\nBot encerrado pelo usuario.")
+                break
+
+            except (OSError, ValueError) as erro:
+                print("Erro de comunicacao:", erro)
                 continue
 
-            bola = ler_bola(msg)
+    except KeyboardInterrupt:
+        print("\nBot encerrado pelo usuario.")
 
-            # Se nao encontrar a bola, procura novamente
-            if bola is None:
+    finally:
 
-                procurar_bola()
+        sock.close()
 
-                continue
+        print("Bot Campinense encerrado.")
 
-            # Decide o movimento
-            tomar_decisao(msg, bola)
 
-        except socket.timeout:
-            continue
+# ==========================================================
+# EXECUCAO DIRETA
+# ==========================================================
 
-        except KeyboardInterrupt:
-            print("\nBot encerrado pelo usuario.")
-            break
+if __name__ == "__main__":
 
-        except (OSError, ValueError) as erro:
-            print("Erro de comunicacao:", erro)
-            continue
+    time = sys.argv[1] if len(sys.argv) > 1 else "Campinense"
 
-except KeyboardInterrupt:
-    print("\nBot encerrado pelo usuario.")
-
-finally:
-
-    sock.close()
-
-    print("Bot Campinense encerrado.")
+    executar_bot(time)
